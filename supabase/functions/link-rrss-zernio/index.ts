@@ -11,6 +11,7 @@ const corsHeaders = {
 const ZERNIO_BASE = "https://zernio.com/api";
 const READ_PREFIXES = [
   "/v1/accounts", "/v1/profiles", "/v1/posts", "/v1/analytics", "/v1/inbox/",
+  "/v1/whatsapp/templates",
   "/v1/workflows", "/v1/comment-automations", "/v1/sequences", "/v1/ads/",
   "/v1/logs", "/v1/queue", "/v1/tracking-tags", "/v1/instagram/",
   "/v1/contacts", "/v1/reviews"
@@ -850,7 +851,6 @@ async function fullSync(admin: any, businessId: string, trigger = "app_open") {
             }
           }
 
-          if(machineScope && changed.length>30)throw new Error("machine_sync_limit");
         const inboxBatchSize=String(a.platform||"").toLowerCase()==="whatsapp"?2:4;
           const inboxBatchPauseMs=String(a.platform||"").toLowerCase()==="whatsapp"?700:250;
           for(let i=0;i<conversations.length;i+=inboxBatchSize){
@@ -1005,6 +1005,7 @@ Deno.serve(async (req: Request) => {
       const label = String(body.label || "Zernio");
       const apiKey = String(body.api_key || "").trim();
       const externalProfileId = String(body.external_profile_id || "").trim();
+      const email = String(body.email || "").trim().toLowerCase();
       if (!businessId || !apiKey || !externalProfileId) return json({ ok:false, error:"Negocio, API key y perfil Zernio son obligatorios." },400);
 
       const { data: business, error: businessError } = await admin
@@ -1021,6 +1022,7 @@ Deno.serve(async (req: Request) => {
       if (!profile) {
         const inserted = await admin.from("link_rrss_profiles").insert({
           business_id:businessId,name:business.name,slug:"main",status:"configuring",
+          email:email || null,
           metadata:{source:"link-rrss"}
         }).select("id").single();
         if (inserted.error) throw inserted.error;
@@ -1061,6 +1063,7 @@ Deno.serve(async (req: Request) => {
         vault_secret_id:vaultSecretId,
         status:"configuring",
         external_profile_id:externalProfileId,
+        email:email || null,
         metadata:{
           key_preview:apiKey.slice(0,4)+"…"+apiKey.slice(-4),
           external_profile_name:externalProfile.name || externalProfile.label || "Perfil Zernio"
@@ -1077,6 +1080,13 @@ Deno.serve(async (req: Request) => {
           .insert(sourcePatch).select("id").single();
         if (insertedSource.error) throw insertedSource.error;
         sourceId=insertedSource.data.id;
+      }
+
+      if (email) {
+        const profilePatch = await admin.from("link_rrss_profiles")
+          .update({email,updated_at:new Date().toISOString()})
+          .eq("id",profile.id);
+        if (profilePatch.error) throw profilePatch.error;
       }
 
       await syncAccounts(admin,sourceId,apiKey,externalProfileId);
@@ -1267,16 +1277,123 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    // Ventana de 24 h de WhatsApp: Meta solo acepta texto libre dentro de las 24 horas
+    // siguientes al último mensaje del cliente. Fuera de esa ventana hay que mandar una
+    // plantilla aprobada. El estado se calcula con lo ya guardado en LINKRRSS.
+    async function whatsappWindow(admin:any,args:{sourceId:string;accountId:string;conversationId:string}) {
+      const {data:account}=await admin.from("link_rrss_accounts")
+        .select("id,platform")
+        .eq("source_id",args.sourceId)
+        .eq("external_account_id",args.accountId)
+        .maybeSingle();
+      let conversationId:string|null=null;
+      let lastInboundAt:string|null=null;
+      if(account?.id){
+        const {data:conversation}=await admin.from("link_rrss_conversations")
+          .select("id")
+          .eq("account_id",account.id)
+          .eq("external_conversation_id",args.conversationId)
+          .maybeSingle();
+        conversationId=conversation?.id||null;
+      }
+      if(conversationId){
+        const {data:lastInbound}=await admin.from("link_rrss_messages")
+          .select("platform_created_at,created_at")
+          .eq("conversation_id",conversationId)
+          .eq("direction","incoming")
+          .order("platform_created_at",{ascending:false,nullsFirst:false})
+          .limit(1);
+        const row=Array.isArray(lastInbound)?lastInbound[0]:null;
+        lastInboundAt=row?(row.platform_created_at||row.created_at||null):null;
+      }
+      const hours=lastInboundAt?(Date.now()-new Date(lastInboundAt).getTime())/3600000:null;
+      return {
+        platform:String(account?.platform||"").toLowerCase(),
+        local_conversation_id:conversationId,
+        last_inbound_at:lastInboundAt,
+        hours_since_inbound:hours===null?null:Math.round(hours*100)/100,
+        state:hours===null?"unknown":(hours<24?"open":"closed")
+      };
+    }
+
+    async function approvedTemplates(apiKey:string,accountId:string) {
+      try{
+        const payload=await zernioGet(apiKey,"/v1/whatsapp/templates",{accountId,status:"APPROVED"});
+        return rows(payload,["templates"])
+          .map((template:any)=>({
+            name:String(template?.name||""),
+            language:String(template?.language||""),
+            category:template?.category||null,
+            status:template?.status||null
+          }))
+          .filter((template:any)=>template.name && template.language);
+      }catch{
+        return [];
+      }
+    }
+
     if (action === "inbox.send") {
       const sourceId=String(body.source_id||"");
       const conversationId=String(body.conversation_id||"");
       const accountId=String(body.account_id||"");
       const message=String(body.message||"").trim();
-      if(!sourceId || !conversationId || !accountId || !message) return json({ok:false,error:"source_id, conversation_id, account_id y message son obligatorios."},400);
+      const template=body.template && typeof body.template==="object" ? body.template : null;
+      if(!sourceId || !conversationId || !accountId || (!message && !template)) return json({ok:false,error:"source_id, conversation_id, account_id y message (o template) son obligatorios."},400);
       const {apiKey}=await readSourceSecret(admin,sourceId);
       const idempotencyKey=String(body.idempotency_key||crypto.randomUUID());
-      const data=await zernioPost(apiKey,`/v1/inbox/conversations/${encodeURIComponent(conversationId)}/messages`,{accountId,message},{"Idempotency-Key":idempotencyKey});
-      return json({ok:true,data});
+      const waWindow=await whatsappWindow(admin,{sourceId,accountId,conversationId});
+      const payload:any={accountId};
+      if(message) payload.message=message;
+      if(template){
+        const elements=Array.isArray((template as any).elements)?(template as any).elements:[template];
+        payload.template={elements};
+      } else if(waWindow.platform==="whatsapp" && waWindow.state==="closed"){
+        const templates=await approvedTemplates(apiKey,accountId);
+        return json({
+          ok:false,
+          code:"whatsapp_window_closed",
+          error:waWindow.last_inbound_at
+            ? `La ventana de 24 horas de WhatsApp está cerrada: el último mensaje del cliente fue hace ${waWindow.hours_since_inbound} h. Para escribir ahora hay que usar una plantilla aprobada.`
+            : "La ventana de 24 horas de WhatsApp está cerrada. Para escribir ahora hay que usar una plantilla aprobada.",
+          window:waWindow,
+          templates,
+          templates_available:templates.length>0
+        },409);
+      }
+      try{
+        const data=await zernioPost(apiKey,`/v1/inbox/conversations/${encodeURIComponent(conversationId)}/messages`,payload,{"Idempotency-Key":idempotencyKey});
+        return json({ok:true,data,window:waWindow});
+      }catch(error:any){
+        const metaCode=String(error?.payload?.platformError?.code||error?.payload?.code||error?.payload?.error?.code||"");
+        const windowClosed=metaCode==="131047" || metaCode==="470";
+        if(waWindow.platform==="whatsapp" && (windowClosed || metaCode==="131026")){
+          const templates=await approvedTemplates(apiKey,accountId);
+          return json({
+            ok:false,
+            code:windowClosed?"whatsapp_window_closed":"whatsapp_send_rejected",
+            error:windowClosed
+              ? "Meta rechazó el texto libre: la ventana de 24 horas está cerrada. Usa una plantilla aprobada."
+              : `Meta rechazó el mensaje (código ${metaCode}).`,
+            meta_code:metaCode,
+            window:waWindow,
+            templates
+          },409);
+        }
+        throw error;
+      }
+    }
+
+    if (action === "inbox.templates") {
+      const sourceId=String(body.source_id||"");
+      const accountId=String(body.account_id||"");
+      if(!sourceId || !accountId) return json({ok:false,error:"source_id y account_id son obligatorios."},400);
+      const {apiKey}=await readSourceSecret(admin,sourceId);
+      const status=String(body.status||"APPROVED");
+      const listed=await zernioGet(apiKey,"/v1/whatsapp/templates",{accountId,status});
+      const waWindow=body.conversation_id
+        ? await whatsappWindow(admin,{sourceId,accountId,conversationId:String(body.conversation_id)})
+        : null;
+      return json({ok:true,status,templates:rows(listed,["templates"]),window:waWindow});
     }
 
     if (action === "inbox.read") {
