@@ -55,7 +55,7 @@ El formato de plantilla es el de Zernio: `{ template: { elements: [{ name, langu
 
 ## 4. Aislamiento por negocio (preparado, NO aplicado)
 
-**Que estaba mal.** Las 43 politicas de `link_rrss_*` solo comprueban `link_world_is_member()`: cualquier miembro activo de LINK (rol owner/admin/editor en `app_members`) lee y escribe los datos de todos los negocios. El edge function hace la misma comprobacion y tampoco mira el negocio.
+**Que estaba mal.** Las 49 politicas (26 tablas) de `link_rrss_*` solo comprueban `link_world_is_member()`: cualquier miembro activo de LINK (rol owner/admin/editor en `app_members`) lee y escribe los datos de todos los negocios. El edge function hace la misma comprobacion y tampoco mira el negocio.
 
 **Que se hizo.** `supabase/migrations/20261211120200_link_rrss_business_isolation.sql` (214 lineas):
 
