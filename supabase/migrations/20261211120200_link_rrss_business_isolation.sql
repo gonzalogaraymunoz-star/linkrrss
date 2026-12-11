@@ -1,6 +1,6 @@
 -- LINK RRSS - aislamiento por negocio (PREPARADA, NO APLICADA).
 --
--- Situacion hoy: las 43 politicas de las tablas link_rrss_* solo comprueban
+-- Situacion hoy: las 49 politicas (en 26 tablas) de link_rrss_* solo comprueban
 -- public.link_world_is_member() (que el usuario sea miembro activo de LINK, rol
 -- owner/admin/editor en app_members). Cualquier miembro ve y escribe los datos de
 -- todos los negocios. El edge function link-rrss-zernio hace la misma comprobacion
