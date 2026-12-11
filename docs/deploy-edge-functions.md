@@ -18,9 +18,9 @@ La funcion de entrada `link-rrss-zernio-webhook` si tenia codigo propio, pero vi
 
 ```bash
 export SUPABASE_ACCESS_TOKEN=...      # token personal de Supabase, nunca en el repo
-./scripts/deploy-supabase-functions.sh            # las dos
-./scripts/deploy-supabase-functions.sh webhook    # solo la de entrada
-./scripts/deploy-supabase-functions.sh zernio     # solo la de salida
+bash scripts/deploy-supabase-functions.sh            # las dos
+bash scripts/deploy-supabase-functions.sh webhook    # solo la de entrada
+bash scripts/deploy-supabase-functions.sh zernio     # solo la de salida
 ```
 
 El script:
@@ -29,6 +29,8 @@ El script:
 2. Despliega `link-rrss-zernio-webhook` con `--no-verify-jwt` (Zernio no manda JWT; la firma HMAC se valida en la funcion SQL).
 3. Despliega `link-rrss-zernio` con verificacion de JWT (la llama la app con la sesion LINK).
 4. Hace dos comprobaciones: `GET` de la entrada debe responder 200 con JSON, y `POST` de la salida sin sesion debe responder 401.
+
+El archivo se sube sin permiso de ejecucion (GitHub lo guarda como 100644): por eso los comandos de arriba usan `bash`. Si se clona el repo, `chmod +x scripts/deploy-supabase-functions.sh`.
 
 `supabase/config.toml` fija el `verify_jwt` de cada funcion, para que no dependa de recordar flags.
 
