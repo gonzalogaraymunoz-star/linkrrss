@@ -1,0 +1,14 @@
+# Configuracion de Supabase CLI para LINK CONTROL CENTRAL.
+# El proyecto vive en Supabase; este archivo fija que funciones requieren JWT y
+# permite desplegar con scripts/deploy-supabase-functions.sh sin recordar flags.
+project_id = "zgbnjlrxzvzpigmwidsp"
+
+[functions.link-rrss-zernio]
+# La llama la app con la sesion del usuario LINK; el propio codigo valida
+# membresia con requireMember().
+verify_jwt = true
+
+[functions.link-rrss-zernio-webhook]
+# La llama Zernio, que no manda JWT de Supabase: la autenticidad se comprueba
+# con el HMAC x-zernio-signature dentro de la funcion SQL.
+verify_jwt = false
