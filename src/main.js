@@ -170,6 +170,43 @@ function statusLabel(s){
 }
 function statusDot(s){ return s==='active'?'ok':s==='attention'?'warn':s==='missing'?'off':'pending'; }
 
+function accountHealthIssues(a){
+  const h=a&&a.metadata&&a.metadata.health?a.metadata.health:null;
+  return h&&Array.isArray(h.issues)?h.issues.filter(Boolean):[];
+}
+function accountCapWarn(a){
+  return a?.status==='warning'||a?.status==='error'||accountHealthIssues(a).length>0;
+}
+function accountCapLabel(a){
+  if(accountCapWarn(a))return 'Requiere atención';
+  return a?.can_post===false?'Lectura':'Conectado';
+}
+function accountCapDetail(a){
+  const issues=accountHealthIssues(a);
+  if(issues.length)return issues.join(' · ');
+  if(a?.status==='warning')return 'Cuenta en aviso en Zernio';
+  if(a?.status==='error')return 'Cuenta con error en Zernio';
+  return '';
+}
+function accountCapReason(a){
+  const issues=accountHealthIssues(a);
+  const txt=issues.join(' ').toLowerCase();
+  if(/block|restrict/.test(txt))return 'Meta bloquea conversaciones nuevas';
+  if(issues.length)return issues[0].slice(0,80);
+  if(a?.status==='warning')return 'Cuenta en aviso en Zernio';
+  if(a?.status==='error')return 'Cuenta con error en Zernio';
+  return '';
+}
+function lastSyncAt(){
+  const vals=[];
+  (state.sources||[]).forEach(x=>{if(x&&x.last_synced_at)vals.push(x.last_synced_at);});
+  (state.accounts||[]).forEach(x=>{if(x&&x.last_synced_at)vals.push(x.last_synced_at);});
+  (state.snapshots||[]).forEach(x=>{if(x&&x.fetched_at)vals.push(x.fetched_at);});
+  (state.syncRuns||[]).forEach(x=>{if(x&&x.finished_at)vals.push(x.finished_at);});
+  if(!vals.length)return state.workspace?.last_full_sync_at||null;
+  return vals.sort((a,b)=>new Date(a)-new Date(b)).pop();
+}
+
 async function invokeZernio(body){
   if(state.manualUpdate&&!manualActionAllowed(body?.action))throw new Error('Modo manual de prueba: esta acción no está habilitada. No se envían mensajes ni publicaciones.');
   const { data, error } = await db.functions.invoke('link-rrss-zernio',{ body });
@@ -857,7 +894,7 @@ function topbar(){
         </select>
       </div>
       <div class="top-actions">
-        ${state.canManage?'<span class="sync-memory '+(state.syncing?'syncing':'')+'"><b>'+safe(syncStateLabel())+'</b><small>'+safe(ago(state.workspace?.last_full_sync_at))+'</small></span>':''}
+        ${state.canManage?'<span class="sync-memory '+(state.syncing?'syncing':'')+'"><b>'+safe(syncStateLabel())+'</b><small>'+safe(ago(lastSyncAt()))+'</small></span>':''}
         ${gs?'<span class="game-heat-pill '+gameStateTone(gs)+'"><strong>'+Math.round(Number(gs.temperature||0))+'°</strong><span>'+safe(gs.game_state_label)+'</span><small>'+Math.round(Number(gs.conversion_percent||0))+'%</small></span>':''}
         <span class="health-pill ${statusDot(st.rrss_status)}"><span></span>${safe(statusLabel(st.rrss_status))}</span>
         ${notificationBell(state)}
@@ -1001,8 +1038,8 @@ function connectionsSection(){
               ${state.accounts.filter(a=>a.source_id===s.id).map(a=>`
                 <div class="z-account-row">
                   <span class="z-platform-badge">${safe((a.platform||'?').slice(0,2).toUpperCase())}</span>
-                  <div><strong>${safe(a.display_name||a.username||a.platform)}</strong><small>${safe(a.username?'@'+a.username:a.platform)}</small></div>
-                  <span class="z-account-cap">${a.can_post===false?'Lectura':'Conectado'}</span>
+                  <div><strong>${safe(a.display_name||a.username||a.platform)}</strong><small>${safe(a.username?'@'+a.username:a.platform)}</small>${accountCapWarn(a)?'<small class="z-account-why">'+safe(accountCapReason(a))+'</small>':''}</div>
+                  <span class="z-account-cap${accountCapWarn(a)?' warn':''}" title="${safe(accountCapDetail(a))}">${accountCapLabel(a)}</span>
                 </div>`).join('')||'<div class="z-empty-row">Todavía no hay redes conectadas a este perfil.</div>'}
             </div>
             ${state.canManage?'<div class="z-source-actions"><button class="sync-source" data-source-sync="'+s.id+'"><i data-lucide="refresh-cw"></i>Sincronizar</button><button class="connect-network" data-source-connect="'+s.id+'">＋ Conectar otra red</button></div>':''}
