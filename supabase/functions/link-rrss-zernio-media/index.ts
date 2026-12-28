@@ -55,10 +55,34 @@ async function zernioKeyFor(accountExternal: string, platform: string): Promise<
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-function safeName(attachment: any, index: number): string {
+function mediaIdOf(attachment: any): string {
+  const direct = attachment?.id ?? attachment?.payload?.id ?? attachment?.mediaId ?? null;
+  return direct ? String(direct) : "";
+}
+
+function mimeOf(attachment: any, fallback: string | null): string {
+  return String(attachment?.mimeType ?? attachment?.payload?.mimeType ?? fallback ?? "application/octet-stream");
+}
+
+function extensionFor(mime: string, type: string): string {
+  const table: Record<string, string> = {
+    "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif",
+    "audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/aac": "aac", "audio/amr": "amr",
+    "video/mp4": "mp4", "video/3gpp": "3gp", "application/pdf": "pdf",
+  };
+  const clean = mime.split(";")[0].trim().toLowerCase();
+  if (table[clean]) return table[clean];
+  if (type === "image") return "jpg";
+  if (type === "audio") return "ogg";
+  if (type === "video") return "mp4";
+  return "bin";
+}
+
+function safeName(attachment: any, index: number, mime: string): string {
   const raw = String(attachment?.name ?? "").trim();
-  const base = raw.length > 0 ? raw : attachment?.type + "-" + index;
-  return base.replace(/[^\w.\-]+/g, "_").slice(0, 90);
+  const base = raw.length > 0 ? raw : String(attachment?.type ?? "adjunto") + "-" + index;
+  const clean = base.replace(/[^\w.\-]+/g, "_").slice(0, 80);
+  return clean.indexOf(".") >= 0 ? clean : clean + "." + extensionFor(mime, String(attachment?.type ?? ""));
 }
 
 async function captureMedia(body: any): Promise<void> {
@@ -67,13 +91,13 @@ async function captureMedia(body: any): Promise<void> {
   const attachments: any[] = Array.isArray(message.attachments) ? message.attachments : [];
   const targets = attachments
     .map((attachment, index) => ({ attachment, index }))
-    .filter(({ attachment }) => attachment && CAPTURABLE.has(String(attachment.type)) && (attachment.id || attachment.url));
+    .filter(({ attachment }) => attachment && CAPTURABLE.has(String(attachment.type)) && (mediaIdOf(attachment) !== "" || attachment.url));
   if (targets.length === 0) return;
 
   const platform = String(message.platform ?? "");
   const accountExternal = String(body?.account?.accountId ?? body?.account?.id ?? message.accountId ?? "");
   const conversationExternal = String(message.conversationId ?? "");
-  const messageExternal = String(message.id ?? "");
+  const messageExternal = String(message.platformMessageId ?? message.id ?? "");
   if (!accountExternal || !messageExternal) return;
 
   let apiKey: string | null = null;
@@ -85,26 +109,30 @@ async function captureMedia(body: any): Promise<void> {
   const saved: any[] = [];
   for (const { attachment, index } of targets) {
     try {
+      const mediaId = mediaIdOf(attachment);
       let res: Response;
-      if (platform === "whatsapp" && attachment.id) {
-        res = await fetch(ZERNIO_API + "/channels/whatsapp/" + encodeURIComponent(accountExternal) + "/media/" + encodeURIComponent(String(attachment.id)), {
+      if (platform === "whatsapp" && mediaId !== "") {
+        res = await fetch(ZERNIO_API + "/channels/whatsapp/" + encodeURIComponent(accountExternal) + "/media/" + encodeURIComponent(mediaId), {
           headers: { Authorization: "Bearer " + apiKey },
           signal: AbortSignal.timeout(20000),
         });
       } else if (attachment.url) {
-        res = await fetch(String(attachment.url), { signal: AbortSignal.timeout(20000) });
+        res = await fetch(String(attachment.url), {
+          headers: apiKey ? { Authorization: "Bearer " + apiKey } : {},
+          signal: AbortSignal.timeout(20000),
+        });
       } else {
         continue;
       }
       if (!res.ok) continue;
       const bytes = new Uint8Array(await res.arrayBuffer());
       if (bytes.length === 0 || bytes.length > MAX_BYTES) continue;
-      const name = safeName(attachment, index);
+      const mime = mimeOf(attachment, res.headers.get("content-type"));
+      const name = safeName(attachment, index, mime);
       const path = accountExternal + "/" + (conversationExternal || "sin-conversacion") + "/" + messageExternal + "/" + index + "-" + name;
-      const contentType = String(attachment.mimeType ?? res.headers.get("content-type") ?? "application/octet-stream");
       const upload = await fetch(env("SUPABASE_URL") + "/storage/v1/object/" + BUCKET + "/" + path, {
         method: "POST",
-        headers: { ...adminHeaders(), "Content-Type": contentType, "x-upsert": "true" },
+        headers: { ...adminHeaders(), "Content-Type": mime, "x-upsert": "true" },
         body: bytes,
         signal: AbortSignal.timeout(20000),
       });
@@ -112,11 +140,11 @@ async function captureMedia(body: any): Promise<void> {
       saved.push({
         index,
         type: attachment.type ?? null,
-        name: attachment.name ?? null,
-        mime_type: contentType,
+        name: attachment.name ?? name,
+        mime_type: mime,
         path,
         size: bytes.length,
-        media_id: attachment.id ?? null,
+        media_id: mediaId || null,
         stored_at: new Date().toISOString(),
       });
     } catch (_error) {
