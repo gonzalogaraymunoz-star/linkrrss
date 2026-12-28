@@ -101,8 +101,44 @@ function chips(values=[],kind=''){
     return '<span class="ce-chip '+kind+'">'+esc(label)+'</span>';
   }).join('');
 }
+/* Numeración por ingreso y tipo de contacto: se leen de link_rrss_conversations (state.persistentConversations)
+   y se cruzan con la fila de la bandeja por conversation_id. No se inventa nada si falta el dato. */
+const TIPOS=[['lead','Lead'],['cliente','Cliente'],['proveedor','Proveedor'],['vendedor','Vendedor'],['desconocido','Desconocido']];
+const tipoLabel=t=>{const hit=TIPOS.find(x=>x[0]===String(t||''));return hit?hit[1]:'';};
+function conversationExtras(state){
+  const map=new Map();
+  for(const c of (state.persistentConversations||[])) map.set(String(c.id),c);
+  return map;
+}
+function withExtras(state,rows){
+  const map=conversationExtras(state);
+  return rows.map(r=>{
+    const c=map.get(String(r.conversation_id));
+    const numero=r.numero_ingreso??c?.numero_ingreso??null;
+    const tipo=r.tipo??c?.tipo??null;
+    return {...r,numero_ingreso:numero===null||numero===undefined?null:Number(numero),tipo:tipo||null,
+      tipo_marcado_por:c?.tipo_marcado_por||null,tipo_marcado_at:c?.tipo_marcado_at||null};
+  });
+}
+function orderByIngreso(rows){
+  return rows.slice().sort((a,b)=>{
+    const na=Number(a.numero_ingreso),nb=Number(b.numero_ingreso);
+    const va=Number.isFinite(na)&&na>0,vb=Number.isFinite(nb)&&nb>0;
+    if(va&&vb) return na-nb;
+    if(va!==vb) return va?-1:1;
+    return new Date(b.last_activity_at||0)-new Date(a.last_activity_at||0);
+  });
+}
+function numeroTag(row){
+  return '<span class="ce-numero" title="Número de ingreso">#'+(row.numero_ingreso??'—')+'</span>';
+}
+function tipoTag(row){
+  return row.tipo
+    ? '<span class="ce-tipo-tag '+esc(row.tipo)+'" title="'+(row.tipo_marcado_por?'Marcado por '+esc(row.tipo_marcado_por):'Tipo de contacto')+'">'+esc(tipoLabel(row.tipo))+'</span>'
+    : '<span class="ce-tipo-tag pendiente">Sin tipo</span>';
+}
 function filteredRows(state){
-  let rows=(state.conversationControl||[]).filter(r=>r.business_id===state.business?.id).map(intakeDisplayRow);
+  let rows=withExtras(state,(state.conversationControl||[]).filter(r=>r.business_id===state.business?.id).map(intakeDisplayRow));
   const q=String(state.conversationQuery||'').trim().toLowerCase();
   const channel=state.conversationChannel||'all';
   const attention=state.conversationFilter||'all';
@@ -118,7 +154,7 @@ function filteredRows(state){
       return hay.includes(q);
     });
   }
-  return rows;
+  return orderByIngreso(rows);
 }
 function topStats(rows){
   const count=k=>rows.filter(r=>r.attention_state===k).length;
@@ -136,8 +172,8 @@ function conversationCard(row,selected){
   return '<button type="button" aria-current="'+(selected?'true':'false')+'" class="ce-conversation-card '+(selected?'active':'')+'" data-conversation="'+esc(row.external_conversation_id)+'" data-conversation-account="'+esc(row.account_id)+'">'+
     '<span class="ce-avatar">'+(row.participant_picture?'<img src="'+esc(row.participant_picture)+'" alt="">':esc((row.participant_name||row.participant_username||'?').slice(0,1).toUpperCase()))+'</span>'+
     '<span class="ce-card-copy">'+
-      '<span class="ce-card-line"><strong>'+esc(row.participant_name||row.participant_username||'Contacto')+'</strong><small>'+esc(dateLabel(row.last_activity_at))+'</small></span>'+
-      '<span class="ce-card-meta"><b>'+esc(platformMark(row.platform))+'</b> '+esc(row.platform||'RRSS')+(unread?'<em>'+unread+'</em>':'')+'</span>'+
+      '<span class="ce-card-line">'+numeroTag(row)+'<strong>'+esc(row.participant_name||row.participant_username||'Contacto')+'</strong><small>'+esc(dateLabel(row.last_activity_at))+'</small></span>'+
+      '<span class="ce-card-meta"><b>'+esc(platformMark(row.platform))+'</b> '+esc(row.platform||'RRSS')+(unread?'<em>'+unread+'</em>':'')+tipoTag(row)+'</span>'+
       '<p>'+esc(row.request_summary||row.last_message||'Conversación')+'</p>'+
       '<span class="ce-card-tags">'+chips(products.slice(0,3),'product')+'</span>'+
     '</span>'+
@@ -145,15 +181,38 @@ function conversationCard(row,selected){
   '</button>';
 }
 
+/* Lista corta de lo que entró sin tipo. Se marca una vez y sale de la lista. */
+export function comunEscuchaPorClasificar({state}){
+  if(String(state.conversationQuery||'').trim()) return {count:0,html:''};
+  const rows=orderByIngreso(withExtras(state,(state.conversationControl||[]).filter(r=>r.business_id===state.business?.id).map(intakeDisplayRow)).filter(r=>!r.tipo));
+  const total=rows.length;
+  if(!total) return {count:0,html:'<div class="ce-clasificar-empty">Todo clasificado: no queda nada por clasificar.</div>'};
+  const shown=rows.slice(0,8);
+  return {
+    count:total,
+    html:'<section class="ce-clasificar" aria-label="Por clasificar">'+
+      '<header class="ce-clasificar-head"><strong>Por clasificar</strong><span>'+total+' sin tipo · en orden de ingreso</span></header>'+
+      shown.map(r=>'<article class="ce-clasificar-item">'+
+        '<button type="button" class="ce-clasificar-open" data-conversation="'+esc(r.external_conversation_id)+'" data-conversation-account="'+esc(r.account_id)+'">'+numeroTag(r)+
+          '<span class="ce-clasificar-copy"><strong>'+esc(r.participant_name||r.participant_username||'Contacto')+'</strong><small>'+esc(String(r.last_message||'Conversación').slice(0,90))+'</small></span>'+
+        '</button>'+
+        '<div class="ce-tipo-btns">'+TIPOS.map(([v,l])=>'<button type="button" class="ce-tipo-btn '+v+'" data-ce-tipo-set="'+v+'" data-ce-tipo-conv="'+esc(r.conversation_id)+'">'+l+'</button>').join('')+'</div>'+
+      '</article>').join('')+
+      (total>shown.length?'<p class="ce-clasificar-more">+'+(total-shown.length)+' más sin tipo en la lista de abajo.</p>':'')+
+    '</section>'
+  };
+}
+
 /* Filter only the inbox list, without rebuilding the entire application on every keystroke. */
 export function comunEscuchaListResults({state}){
   const rows=filteredRows(state);
+  const clasificar=comunEscuchaPorClasificar({state});
   const selectedId=String(state.selectedConversationId||'');
   return {
     count:rows.length,
-    html:rows.length
+    html:clasificar.html+(rows.length
       ? rows.map(r=>conversationCard(r,String(r.external_conversation_id)===selectedId)).join('')
-      : '<div class="ce-list-empty">No hay conversaciones con estos filtros.</div>'
+      : '<div class="ce-list-empty">No hay conversaciones con estos filtros.</div>')
   };
 }
 
@@ -183,8 +242,8 @@ function threadMarkup(state,row){
   return '<section class="ce-thread" data-ce-thread-id="'+esc(id)+'">'+
     '<header class="ce-thread-head">'+
      '<div class="ce-mobile-navigation"><button type="button" data-ce-back-list>← Conversaciones</button><button type="button" data-ce-open-intelligence>LINK ID · MAR ↗</button></div>'+
-      '<div class="ce-thread-person"><span class="ce-avatar large">'+(row.participant_picture?'<img src="'+esc(row.participant_picture)+'" alt="">':esc((row.participant_name||row.participant_username||'?').slice(0,1).toUpperCase()))+'</span><div><strong>'+esc(row.participant_name||row.participant_username||'Contacto')+'</strong><small>'+esc(row.platform||'RRSS')+' · '+esc(row.account_username||'cuenta')+'</small></div></div>'+
-      '<div class="ce-thread-actions"><button class="ce-translate-entry '+(translateOn?'active':'')+'" data-translate-dimension="'+esc(id)+'"><span>文</span>'+(translateOn?'Salir de Translate':'Dimensión Translate')+'</button><span class="ce-listener">ComunEscucha</span><label>Estado<select data-conversation-status="'+esc(id)+'"><option value="pending" '+(status==='pending'?'selected':'')+'>Por responder</option><option value="open" '+(status==='open'?'selected':'')+'>En curso</option><option value="resolved" '+(status==='resolved'?'selected':'')+'>Resuelta</option></select></label>'+(Number(row.unread_count||0)>0?'<button data-mark-read="'+esc(id)+'">Marcar leído</button>':'')+'</div>'+
+      '<div class="ce-thread-person"><span class="ce-avatar large">'+(row.participant_picture?'<img src="'+esc(row.participant_picture)+'" alt="">':esc((row.participant_name||row.participant_username||'?').slice(0,1).toUpperCase()))+'</span><div><strong>'+esc(row.participant_name||row.participant_username||'Contacto')+' '+numeroTag(row)+'</strong><small>'+esc(row.platform||'RRSS')+' · '+esc(row.account_username||'cuenta')+'</small></div></div>'+
+      '<div class="ce-thread-actions"><button class="ce-translate-entry '+(translateOn?'active':'')+'" data-translate-dimension="'+esc(id)+'"><span>文</span>'+(translateOn?'Salir de Translate':'Dimensión Translate')+'</button><span class="ce-listener">ComunEscucha</span><label>Tipo<select data-ce-tipo-select="'+esc(row.conversation_id)+'"><option value="">Sin tipo</option>'+TIPOS.map(([v,l])=>'<option value="'+v+'" '+(row.tipo===v?'selected':'')+'>'+l+'</option>').join('')+'</select></label><label>Estado<select data-conversation-status="'+esc(id)+'"><option value="pending" '+(status==='pending'?'selected':'')+'>Por responder</option><option value="open" '+(status==='open'?'selected':'')+'>En curso</option><option value="resolved" '+(status==='resolved'?'selected':'')+'>Resuelta</option></select></label>'+(Number(row.unread_count||0)>0?'<button data-mark-read="'+esc(id)+'">Marcar leído</button>':'')+'</div>'+
     '</header>'+
     (translateOn?'<div class="ce-translate-dimension"><div><span class="eyebrow">LINK · TRANSLATE</span><strong>Dimensión de traducción</strong><small>La evidencia original se conserva. Cambia de idioma sin salir del hilo.</small></div><div class="ce-language-tabs">'+['original','es','pt','en'].map(lang=>'<button data-translate-lang="'+lang+'" class="'+(language===lang?'active':'')+'">'+({original:'Original',es:'ES',pt:'PT',en:'EN'}[lang])+'</button>').join('')+'</div><span class="ce-translate-state">'+(translating?'Traduciendo…':languageLabel)+'</span></div>':'')+
     '<div class="ce-message-thread '+(translateOn?'translate-mode':'')+'">'+
