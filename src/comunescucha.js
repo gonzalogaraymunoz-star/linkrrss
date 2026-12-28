@@ -3,7 +3,7 @@ import {intakeReviewMarkup} from './intake-review.js';
 const LAMA_INTAKE_BUSINESS_ID='766f9317-97e4-43e8-aea0-ff8d7e318edc';
 const validTime=value=>value?Date.parse(value):NaN;
 export function intakeDisplayRow(row){
-  if(row.business_id!==LAMA_INTAKE_BUSINESS_ID) return row;
+  if(row.business_id!==LAMA_INTAKE_BUSINESS_ID||row.sin_panel) return row;
   const analyzed=validTime(row.analyzed_through_message_at);
   const source=validTime(row.source_last_message_at);
   const latest=validTime(row.last_activity_at);
