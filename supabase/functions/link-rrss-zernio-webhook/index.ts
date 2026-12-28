@@ -17,6 +17,56 @@
 
 const SLACK_API = "https://slack.com/api";
 
+// ---------------------------------------------------------------------------
+// Aviso de fuera de horario.
+//
+// Si entra un mensaje del cliente fuera del horario de atencion, el equipo
+// recibe un aviso en el mismo hilo de esa conversacion (nunca un hilo nuevo) y
+// al cliente no se le manda nada, ni un acuse. El horario se lee de la
+// variable LAMA_ATTENTION_HOURS (formato "08:00-21:00"), en zona America/
+// Santiago y para todos los dias; si la variable no existe o no se entiende se
+// usa ese mismo rango por defecto.
+// ---------------------------------------------------------------------------
+
+const ATTENTION_TZ = "America/Santiago";
+const ATTENTION_DEFAULT = "08:00-21:00";
+
+function attentionBounds(): { start: number; end: number; label: string } {
+  const parse = (value: string) => {
+    const m = value.trim().match(/^(\d{1,2})(?::(\d{2}))?\s*-\s*(\d{1,2})(?::(\d{2}))?$/);
+    if (!m) return null;
+    const start = Number(m[1]) * 60 + Number(m[2] ?? "0");
+    const end = Number(m[3]) * 60 + Number(m[4] ?? "0");
+    if (!(start >= 0 && start < 1440 && end > start && end <= 1440)) return null;
+    return { start, end };
+  };
+  const raw = String(env("LAMA_ATTENTION_HOURS") || "").trim();
+  const bounds = parse(raw) ?? parse(ATTENTION_DEFAULT) ?? { start: 480, end: 1260 };
+  const hhmm = (minutes: number) =>
+    `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+  return { start: bounds.start, end: bounds.end, label: `${hhmm(bounds.start)}–${hhmm(bounds.end)}` };
+}
+
+function localClock(date: Date): { minutes: number; label: string; day: string } {
+  const parts = new Intl.DateTimeFormat("es-CL", {
+    timeZone: ATTENTION_TZ,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "0";
+  const hour = Number(get("hour")) % 24;
+  const minute = Number(get("minute"));
+  return {
+    minutes: hour * 60 + minute,
+    label: `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+    day: `${get("year")}-${get("month")}-${get("day")}`,
+  };
+}
+
 type AnyJson = Record<string, any>;
 
 function env(name: string): string {
@@ -523,6 +573,30 @@ async function publishToSlack(body: string): Promise<void> {
       if (!ours) payload.reply_broadcast = true;
     }
     await slackCall("chat.postMessage", payload);
+
+    // Resumen para el equipo: LAMA atiende a cualquier hora, asi que el aviso
+    // no depende del reloj. Sale con el primer mensaje del cliente en el dia,
+    // en el mismo hilo, para que nadie tenga que revisar el canal. Si cae fuera
+    // del horario de referencia (cuando hay gente) se dice, como dato y no como
+    // corte. Al cliente no se le manda nada.
+    if (!ours && threadTs) {
+      const bounds = attentionBounds();
+      const clock = localClock(new Date());
+      const claimedNotice = await claimEvent(`resumen:${conversationKey}:${clock.day}`).catch(() => false);
+      if (claimedNotice) {
+        const ask = String(text || bodyText).replace(/\s+/g, " ").trim().slice(0, 300);
+        const contactLine = phone ? ` (${phone})` : "";
+        const reference = clock.minutes < bounds.start || clock.minutes >= bounds.end
+          ? ` · fuera del horario de referencia ${bounds.label} (${ATTENTION_TZ})`
+          : "";
+        const notice = [
+          `:pushpin: *Resumen para el equipo* · ${clock.label}${reference}`,
+          `Escribe *${contactName}*${contactLine} y pide: "${ask}"`,
+          "_Al cliente no se le respondió nada; este aviso es solo para el equipo._",
+        ].join("\n");
+        await slackCall("chat.postMessage", { channel, thread_ts: threadTs, text: notice }).catch(() => null);
+      }
+    }
   } catch (error) {
     if (claimedHeader) await releaseThread(conversationKey);
     if (fingerprint) await dropEvent(fingerprint);
@@ -601,6 +675,55 @@ function jsonResponse(data: unknown, status = 200): Response {
     status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+// ---------------------------------------------------------------------------
+// Acuse automatico al cliente cuando un mensaje lleva un rato sin respuesta de
+// una persona. APAGADO por defecto: solo corre si LAMA_AUTOACK_ENABLED es "on".
+// El texto y la espera viven en secretos (LAMA_AUTOACK_TEXT, LAMA_AUTOACK_
+// MINUTES) para poder cambiarlos sin tocar codigo y para que Gonzalo apruebe
+// las palabras antes de que salgan.
+// ---------------------------------------------------------------------------
+
+async function runAutoAck(): Promise<void> {
+  if (String(env("LAMA_AUTOACK_ENABLED") ?? "off").trim().toLowerCase() !== "on") return;
+  const minutes = Number(String(env("LAMA_AUTOACK_MINUTES") ?? "10").trim());
+  const text = String(env("LAMA_AUTOACK_TEXT") ?? "").trim();
+  if (!text || !Number.isFinite(minutes) || minutes <= 0) return;
+  const cutoff = new Date(Date.now() - minutes * 60000).toISOString();
+  const rows = await db(
+    `link_rrss_conversations?last_message_at=lt.${encodeURIComponent(cutoff)}&select=id,external_conversation_id&order=last_message_at.desc&limit=20`,
+  );
+  for (const conv of Array.isArray(rows) ? rows : []) {
+    const lastRows = await db(
+      `link_rrss_messages?conversation_id=eq.${encodeURIComponent(String(conv.id))}&select=direction,platform_created_at&order=platform_created_at.desc&limit=1`,
+    );
+    const last = Array.isArray(lastRows) ? lastRows[0] : null;
+    if (!last || String(last.direction) !== "incoming") continue;
+    if (String(last.platform_created_at) >= cutoff) continue;
+    // Una sola vez por conversacion, no por mensaje.
+    const claimed = await claimEvent(`ack:${conv.id}`).catch(() => false);
+    if (!claimed) continue;
+    try {
+      await sendToZernio(String(conv.external_conversation_id), text);
+    } catch (error) {
+      // Sin reintentos en circulo: la marca ya quedo puesta y se avisa en el
+      // hilo una vez, para que una persona lo tome.
+      console.error("autoack_failed", String((error as Error).message));
+      const thread = await db(
+        `link_rrss_slack_threads?conversation_key=eq.${encodeURIComponent(String(conv.external_conversation_id))}&select=channel,thread_ts`,
+      ).catch(() => null);
+      const row = Array.isArray(thread) ? thread[0] : null;
+      if (row && row.channel && row.thread_ts && String(row.thread_ts) !== "pending") {
+        const raw = String((error as Error).message).slice(0, 140);
+        await slackCall("chat.postMessage", {
+          channel: String(row.channel),
+          thread_ts: String(row.thread_ts),
+          text: `:warning: El acuse automático no salió · ${raw}. No se reintenta solo.`,
+        }).catch(() => null);
+      }
+    }
+  }
 }
 
 async function runPoll(req: Request): Promise<Response> {
@@ -774,6 +897,8 @@ async function runPoll(req: Request): Promise<Response> {
         }
       }
     }
+
+    await runAutoAck().catch(() => null);
 
     return jsonResponse({
       ok: errors.length === 0,
@@ -955,6 +1080,17 @@ async function lastInboundAt(conversationKey: string): Promise<Date | null> {
 
 async function handleSlackEvent(payload: AnyJson): Promise<Response> {
   const event = payload.event ?? {};
+  console.log("slack_event " + JSON.stringify({
+    type: payload.type,
+    et: event.type ?? null,
+    sub: event.subtype ?? null,
+    bot: event.bot_id ?? null,
+    app: event.app_id ?? null,
+    ch: event.channel ?? null,
+    th: event.thread_ts ?? null,
+    ts: event.ts ?? null,
+    text: String(event.text ?? "").slice(0, 40),
+  }));
   if (event.type !== "message") return slackOk();
   // Bots, apps, mensajes editados o de sistema quedan fuera.
   if (event.bot_id || event.app_id || event.subtype) return slackOk();
@@ -975,6 +1111,7 @@ async function handleSlackEvent(payload: AnyJson): Promise<Response> {
     const thread = Array.isArray(threads) ? threads[0] : null;
     if (!thread || !thread.conversation_key) return;
     const conversationKey = String(thread.conversation_key);
+    console.log("slack_reply " + JSON.stringify({ conversationKey, len: body.length }));
     if (!body) {
       await noteInThread(channel, threadTs, ':warning: No se envió nada: después de "cliente:" el mensaje está vacío.');
       return;
