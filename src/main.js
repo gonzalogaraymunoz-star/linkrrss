@@ -366,7 +366,7 @@ async function loadBusiness(opts={}){
       accountIds.length
         ? db.from('link_rrss_conversations').select('*').in('account_id',accountIds).order('last_message_at',{ascending:false}).limit(1000)
         : Promise.resolve({data:[]}),
-      db.from('link_rrss_comunescucha_panel_v').select('*').eq('business_id',id).order('last_activity_at',{ascending:false}).limit(1000),
+      Promise.resolve({data:[]}),
       accountIds.length
         ? db.from('link_rrss_account_memory').select('*').in('account_id',accountIds)
         : Promise.resolve({data:[]}),
@@ -382,7 +382,7 @@ async function loadBusiness(opts={}){
     state.socialActivity=activity.data||[];
     state.persistentPosts=posts.data||[];
     state.persistentConversations=conversations.data||[];
-    state.conversationControl=conversationControl.data||[];
+    state.conversationControl=await loadConversationControl(db,id,conversations.data||[],state.accounts);
     state.accountMemory=memory.data||[];
     state.publicationDrafts=drafts.data||[];
     state.operationPlans=operationPlans.data||[];
@@ -571,6 +571,25 @@ function postAdvice(post,pool=filteredPosts()){
   if(!ideas.length) ideas.push({title:'Seguir midiendo',text:'Todavía faltan señales suficientes para una recomendación específica en esta pieza.'});
   return ideas.slice(0,3);
 }
+async function loadConversationControl(db,businessId,conversationRows,accountRows){
+  try{
+    const {data,error}=await db.from('link_rrss_comunescucha_panel_v').select('*').eq('business_id',businessId).order('last_activity_at',{ascending:false}).limit(1000);
+    if(!error&&(data||[]).length) return data;
+  }catch(error){console.warn('Panel ComunEscucha no disponible',error);}
+  const accounts=new Map((accountRows||[]).map(a=>[String(a.id),a]));
+  return (conversationRows||[]).map(c=>{
+    const acc=accounts.get(String(c.account_id))||{};
+    return {
+      sin_panel:true,business_id:businessId,account_id:c.account_id,platform:acc.platform||null,account_username:acc.username||null,
+      conversation_id:c.id,external_conversation_id:c.external_conversation_id,
+      participant_name:c.participant_name,participant_username:c.participant_username,participant_picture:c.participant_picture,
+      source_status:c.status,unread_count:c.unread_count,last_message:c.last_message,last_activity_at:c.last_message_at,
+      last_touch_direction:null,numero_ingreso:c.numero_ingreso,tipo:c.tipo,analysis_state:'queued',needs_refresh:true,
+      attention_state:Number(c.unread_count||0)>0?'por_responder':'seguimiento'
+    };
+  });
+}
+
 function conversationRows(){
   const persisted=(state.persistentConversations||[]).filter(x=>!state.activeAccount||x.account_id===state.activeAccount.id);
   if(persisted.length) return persisted.map(c=>({
