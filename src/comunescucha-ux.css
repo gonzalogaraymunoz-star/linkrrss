@@ -141,3 +141,28 @@
 }
 
 .ce-intake-review{display:flex;flex-direction:column;gap:10px;min-width:0}.ce-intake-review label{display:flex;gap:6px;align-items:flex-start}.ce-intake-review fieldset{display:flex;flex-direction:column;gap:7px;min-width:0;border:1px solid var(--ce-line);border-radius:8px}.ce-intake-review select,.ce-intake-review input[type=text]{width:100%;min-width:0}.ce-intake-review fieldset label{display:block}.ce-intake-sources{max-height:240px;overflow:auto}.ce-intake-sources label{font-size:12px;overflow-wrap:anywhere;padding:7px 0;border-bottom:1px solid var(--ce-line)}.ce-intake-review small{font-size:11px;line-height:1.5}
+
+/* Numeración por ingreso, tipo de contacto y lista "por clasificar" */
+.comunescucha-page .ce-numero{font-variant-numeric:tabular-nums;font-size:10px;font-weight:700;color:#1B1C1C;background:#EDFFC0;border:1px solid #D6EE9B;border-radius:6px;padding:1px 5px;margin-right:6px;white-space:nowrap}
+.comunescucha-page .ce-tipo-tag{font-size:9px;text-transform:uppercase;letter-spacing:.04em;padding:2px 6px;border-radius:999px;border:1px solid #E2E3E0;background:#fff;color:#676B67;margin-left:6px}
+.comunescucha-page .ce-tipo-tag.lead{background:#1B1C1C;color:#C8FF3D;border-color:#1B1C1C}
+.comunescucha-page .ce-tipo-tag.cliente{background:#EDFFC0;color:#1B1C1C;border-color:#D6EE9B}
+.comunescucha-page .ce-tipo-tag.proveedor{background:#EAF1FF;color:#1F3A6B;border-color:#CFDCF6}
+.comunescucha-page .ce-tipo-tag.vendedor{background:#FFF3E0;color:#7A4B00;border-color:#F3DDB5}
+.comunescucha-page .ce-tipo-tag.pendiente{background:#FFF6D6;color:#6B5300;border-color:#F0DFA0}
+.comunescucha-page .ce-clasificar{margin:8px 10px 6px;border:1px solid #E2E3E0;border-radius:11px;background:#FFFDF3;overflow:hidden}
+.comunescucha-page .ce-clasificar-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:8px 10px;border-bottom:1px solid #F0E7C6;background:#FFF8E1}
+.comunescucha-page .ce-clasificar-head strong{font-size:12px}
+.comunescucha-page .ce-clasificar-head span{font-size:10px;color:#7A6A33}
+.comunescucha-page .ce-clasificar-item{padding:8px 10px;border-bottom:1px solid #F4EEDC}
+.comunescucha-page .ce-clasificar-item:last-child{border-bottom:0}
+.comunescucha-page .ce-clasificar-open{display:flex;align-items:center;gap:6px;width:100%;text-align:left;background:none;border:0;padding:0;cursor:pointer}
+.comunescucha-page .ce-clasificar-copy{display:flex;flex-direction:column;min-width:0}
+.comunescucha-page .ce-clasificar-copy strong{font-size:12px}
+.comunescucha-page .ce-clasificar-copy small{font-size:10px;color:#7C817C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
+.comunescucha-page .ce-tipo-btns{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
+.comunescucha-page .ce-tipo-btn{font-size:10px;padding:4px 8px;border-radius:999px;border:1px solid #E2E3E0;background:#fff;cursor:pointer}
+.comunescucha-page .ce-tipo-btn.lead{border-color:#1B1C1C;font-weight:700}
+.comunescucha-page .ce-tipo-btn:hover{background:#F2F2EE}
+.comunescucha-page .ce-clasificar-more{font-size:10px;color:#7A6A33;padding:6px 10px}
+.comunescucha-page .ce-clasificar-empty{padding:8px 12px;font-size:11px;color:#676B67}
