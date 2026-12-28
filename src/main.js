@@ -1971,10 +1971,13 @@ function bind(){
   document.querySelectorAll('[data-analytics-tab]').forEach(btn=>btn.onclick=()=>{state.analyticsTab=btn.dataset.analyticsTab;renderApp();});
   document.querySelectorAll('[data-analytics-sort]').forEach(btn=>btn.onclick=()=>{state.analyticsSort=btn.dataset.analyticsSort;renderApp();});
   $('.ce-list-scroll')?.addEventListener('click',e=>{
+    const tipoBtn=e.target.closest('[data-ce-tipo-set]');
+    if(tipoBtn){e.preventDefault();e.stopPropagation();void saveConversationTipo(tipoBtn.dataset.ceTipoConv,tipoBtn.dataset.ceTipoSet);return;}
     const btn=e.target.closest('[data-conversation]');
     if(!btn)return;
     void selectConversation(btn.dataset.conversation,btn.dataset.conversationAccount);
   });
+  document.querySelectorAll('[data-ce-tipo-select]').forEach(sel=>{sel.onchange=()=>void saveConversationTipo(sel.dataset.ceTipoSelect,sel.value||null);});
   $('#ce-refresh')?.addEventListener('click',()=>refreshInboxWorld({silent:false}));
   $('[data-ce-back-list]')?.addEventListener('click',()=>{state.selectedConversationId=null;state.ceMobileIntelligenceOpen=false;renderApp();});
   $('[data-ce-open-intelligence]')?.addEventListener('click',()=>{state.ceMobileIntelligenceOpen=!state.ceMobileIntelligenceOpen;renderApp();});
@@ -2338,6 +2341,32 @@ async function loadConversationTranslations(conversationId){
   }finally{
     state.translationLoading[conversationId]=false;
     renderApp();
+  }
+}
+
+async function saveConversationTipo(conversationId,tipo){
+  if(!state.canManage||!state.business||!conversationId)return;
+  const row=(state.persistentConversations||[]).find(c=>String(c.id)===String(conversationId));
+  const prev=row?{tipo:row.tipo,tipo_marcado_por:row.tipo_marcado_por,tipo_marcado_at:row.tipo_marcado_at}:null;
+  if(row){row.tipo=tipo||null;row.tipo_marcado_at=new Date().toISOString();row.tipo_marcado_por=state.session?.user?.email||null;}
+  renderApp();
+  try{
+    const {data,error}=await db.rpc('link_rrss_marcar_tipo',{p_conversation_id:conversationId,p_tipo:tipo||null,p_actor:state.session?.user?.email||null});
+    if(error)throw error;
+    if(tipo==='lead'){
+      if(data?.ficha_codigo)toast('Lead marcado. Ficha en Ventas: '+data.ficha_codigo+(data.ficha_estado?' ('+data.ficha_estado+')':''));
+      else if(data?.mensaje_con_tres_datos)toast('Lead marcado. Ficha pedida a Ventas; se confirma cuando vuelva la respuesta.');
+      else toast('Lead marcado. Faltan quién, servicio o fecha: no se creó ficha.');
+    }else if(tipo){
+      toast('Tipo guardado: '+tipo+'.');
+    }else{
+      toast('Tipo borrado.');
+    }
+    renderApp();
+  }catch(error){
+    if(row&&prev)Object.assign(row,prev);
+    renderApp();
+    toast('No se pudo guardar el tipo. '+String(error.message||error),true);
   }
 }
 
